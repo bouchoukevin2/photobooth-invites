@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="fr">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Galerie Photobooth</title>
+<style>
+  body{margin:0 auto;padding:24px;max-width:1120px;background:#f6f5f2;color:#1b2229;font:16px system-ui}
+  main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:16px}
+  figure{margin:0;padding:12px;background:white;border-radius:16px}
+  img{width:100%;height:230px;object-fit:contain;background:#f6f5f2;border-radius:10px}
+  a{display:block;text-align:center;padding:10px;color:#183c73}
+</style>
+<h1>Galerie Photobooth</h1>
+<p role="status">Chargement…</p>
+<main></main>
+<script type="module">
+const api = 'https://zgvkooihvlpjxsgymbqy.supabase.co/functions/v1/gallery';
+const token = location.hash.slice(1);
+const status = document.querySelector('[role=status]');
+try {
+  if (!/^[a-f0-9]{64}$/.test(token)) throw new Error();
+  const response = await fetch(api + '?token=' + token, {cache:'no-store', referrerPolicy:'no-referrer'});
+  if (!response.ok) throw new Error();
+  const gallery = await response.json();
+  document.querySelector('h1').textContent = gallery.title;
+  status.textContent = 'Disponible jusqu’au ' + new Date(gallery.expires_at).toLocaleString('fr-FR');
+  for (const file of gallery.photos) {
+    if (!/^Photo-[0-9]{4}\.jpg$/.test(file)) continue;
+    const url = api + '?' + new URLSearchParams({action:'photo', token, name:file});
+    const card = document.createElement('figure');
+    const image = document.createElement('img');
+    image.loading = 'lazy'; image.alt = file; image.src = url;
+    const link = document.createElement('a');
+    link.href = url + '&download=1'; link.textContent = 'Télécharger';
+    card.append(image, link);
+    document.querySelector('main').append(card);
+  }
+} catch {
+  status.textContent = 'Cette galerie a expiré ou est momentanément indisponible.';
+}
+</script>
+</html>
