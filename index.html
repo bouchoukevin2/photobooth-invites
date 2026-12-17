@@ -18,9 +18,13 @@
   dialog{max-width:94vw;border:0;border-radius:12px;padding:12px}
   dialog::backdrop{background:#000c}
   dialog img{width:auto;height:auto;max-width:86vw;max-height:76vh;display:block;margin:auto}
+  @media(max-width:640px){
+    body{padding:14px}main{grid-template-columns:1fr}
+    figure{padding:8px}img{height:auto;max-height:none;display:block}
+  }
 </style>
 <h1>Galerie Photobooth</h1>
-<p role="status">Chargement…</p>
+<p role="timer" aria-live="off">Chargement…</p>
 <header hidden>
   <button id="all">Tout sélectionner</button>
   <button id="batch" disabled>Télécharger la sélection</button>
@@ -104,14 +108,32 @@ batch.onclick = async () => {
     notice.textContent = 'Téléchargement interrompu. Vérifiez la connexion et réessayez.';
   } finally { busy = false; update(); }
 };
-const status = document.querySelector('[role=status]');
+const status = document.querySelector('[role=timer]');
 try {
   if (!/^[a-f0-9]{64}$/.test(token)) throw new Error();
   const response = await fetch(api + '?token=' + token, {cache:'no-store', referrerPolicy:'no-referrer'});
   if (!response.ok) throw new Error();
   const gallery = await response.json();
   document.querySelector('h1').textContent = gallery.title;
-  status.textContent = 'Disponible jusqu’au ' + new Date(gallery.expires_at).toLocaleString('fr-FR');
+  const expires = Date.parse(gallery.expires_at);
+  if (!Number.isFinite(expires)) throw new Error();
+  const countdown = () => {
+    const seconds = Math.max(0, Math.ceil((expires - Date.now()) / 1000));
+    if (!seconds) {
+      status.textContent = 'Cette galerie a expiré.';
+      toolbar.hidden = true;
+      preview.close();
+      document.querySelector('main').replaceChildren();
+      return false;
+    }
+    const days = Math.floor(seconds / 86400);
+    const clock = [Math.floor(seconds / 3600) % 24, Math.floor(seconds / 60) % 60, seconds % 60]
+      .map(value => String(value).padStart(2, '0')).join(':');
+    status.textContent = 'Temps restant avant expiration · ' + (days ? days + ' j ' : '') + clock;
+    return true;
+  };
+  if (!countdown()) throw new Error();
+  const timer = setInterval(() => { if (!countdown()) clearInterval(timer); }, 1000);
   for (const file of gallery.photos) {
     if (!/^Photo-[0-9]{4}\.jpg$/.test(file)) continue;
     const url = api + '?' + new URLSearchParams({action:'photo', token, name:file});
