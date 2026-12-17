@@ -10,13 +10,100 @@
   figure{margin:0;padding:12px;background:white;border-radius:16px}
   img{width:100%;height:230px;object-fit:contain;background:#f6f5f2;border-radius:10px}
   a{display:block;text-align:center;padding:10px;color:#183c73}
+  button{font:inherit;cursor:pointer;padding:9px 14px;border:1px solid #c8cbd0;border-radius:9px;background:white;color:inherit}
+  button:disabled{opacity:.55;cursor:default}
+  header[hidden]{display:none}header{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px}
+  figure label{display:block;padding:9px 0}
+  .preview{padding:0;border:0;width:100%;display:block}
+  dialog{max-width:94vw;border:0;border-radius:12px;padding:12px}
+  dialog::backdrop{background:#000c}
+  dialog img{width:auto;height:auto;max-width:86vw;max-height:76vh;display:block;margin:auto}
 </style>
 <h1>Galerie Photobooth</h1>
 <p role="status">Chargement…</p>
+<header hidden>
+  <button id="all">Tout sélectionner</button>
+  <button id="batch" disabled>Télécharger la sélection</button>
+</header>
+<p id="download-status" role="status" aria-live="polite"></p>
 <main></main>
+<dialog aria-label="Aperçu de la photo">
+  <form method="dialog"><button autofocus>Fermer</button></form>
+  <img alt="">
+</dialog>
 <script type="module">
 const api = 'https://zgvkooihvlpjxsgymbqy.supabase.co/functions/v1/gallery';
 const token = location.hash.slice(1);
+const toolbar = document.querySelector('header');
+const batch = document.querySelector('#batch');
+const all = document.querySelector('#all');
+const notice = document.querySelector('#download-status');
+const preview = document.querySelector('dialog');
+const cards = [];
+let busy = false;
+function update() {
+  const count = cards.filter(card => card.check.checked).length;
+  batch.disabled = busy || count === 0;
+  all.disabled = busy;
+  all.textContent = count === cards.length ? 'Tout désélectionner' : 'Tout sélectionner';
+  batch.textContent = count ? 'Télécharger la sélection (' + count + ')' : 'Télécharger la sélection';
+}
+all.onclick = () => {
+  const checked = !cards.every(card => card.check.checked);
+  for (const card of cards) card.check.checked = checked;
+  update();
+};
+function crc32(bytes) {
+  let crc = -1;
+  for (const byte of bytes) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0);
+  }
+  return (crc ^ -1) >>> 0;
+}
+function zipHeaders(size, crc, filename, offset) {
+  const file = new TextEncoder().encode(filename);
+  const local = new Uint8Array(30 + file.length), central = new Uint8Array(46 + file.length);
+  const l = new DataView(local.buffer), c = new DataView(central.buffer);
+  l.setUint32(0, 0x04034b50, true); l.setUint16(4, 20, true); l.setUint16(12, 33, true);
+  l.setUint32(14, crc, true); l.setUint32(18, size, true); l.setUint32(22, size, true);
+  l.setUint16(26, file.length, true); local.set(file, 30);
+  c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(14, 33, true);
+  c.setUint32(16, crc, true); c.setUint32(20, size, true); c.setUint32(24, size, true);
+  c.setUint16(28, file.length, true); c.setUint32(42, offset, true); central.set(file, 46);
+  return [local, central];
+}
+batch.onclick = async () => {
+  const selected = cards.filter(card => card.check.checked);
+  if (!selected.length || busy) return;
+  if (selected.length === 1) { selected[0].link.click(); return; }
+  busy = true;
+  update();
+  try {
+    const parts = [], directory = [];
+    let offset = 0, centralSize = 0;
+    for (const card of selected) {
+      notice.textContent = 'Préparation du ZIP · ' + directory.length + ' / ' + selected.length;
+      const response = await fetch(card.url, {cache:'no-store', referrerPolicy:'no-referrer'});
+      if (!response.ok) throw new Error();
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      const [local, central] = zipHeaders(bytes.length, crc32(bytes), card.file, offset);
+      parts.push(local, bytes); directory.push(central);
+      offset += local.length + bytes.length; centralSize += central.length;
+    }
+    const end = new Uint8Array(22), view = new DataView(end.buffer);
+    view.setUint32(0, 0x06054b50, true);
+    view.setUint16(8, selected.length, true); view.setUint16(10, selected.length, true);
+    view.setUint32(12, centralSize, true); view.setUint32(16, offset, true);
+    const url = URL.createObjectURL(new Blob([...parts, ...directory, end], {type:'application/zip'}));
+    const a = document.createElement('a');
+    a.href = url; a.download = 'Photos-Photobooth.zip'; document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    notice.textContent = 'ZIP prêt · ' + selected.length + ' photos';
+  } catch {
+    notice.textContent = 'Téléchargement interrompu. Vérifiez la connexion et réessayez.';
+  } finally { busy = false; update(); }
+};
 const status = document.querySelector('[role=status]');
 try {
   if (!/^[a-f0-9]{64}$/.test(token)) throw new Error();
@@ -33,9 +120,24 @@ try {
     image.loading = 'lazy'; image.alt = file; image.src = url;
     const link = document.createElement('a');
     link.href = url + '&download=1'; link.textContent = 'Télécharger';
-    card.append(image, link);
+    const open = document.createElement('button');
+    open.className = 'preview'; open.type = 'button';
+    open.setAttribute('aria-label', 'Agrandir ' + file); open.append(image);
+    open.onclick = () => {
+      const enlarged = preview.querySelector('img');
+      enlarged.src = url; enlarged.alt = file;
+      preview.showModal();
+    };
+    const label = document.createElement('label');
+    const check = document.createElement('input');
+    check.type = 'checkbox'; check.onchange = update;
+    label.append(check, ' Sélectionner la photo');
+    card.append(open, label, link);
+    cards.push({file, url, link, check});
     document.querySelector('main').append(card);
   }
+  toolbar.hidden = cards.length === 0;
+  update();
 } catch {
   status.textContent = 'Cette galerie a expiré ou est momentanément indisponible.';
 }
